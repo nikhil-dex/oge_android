@@ -11,6 +11,8 @@ import android.util.Base64;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.nio.charset.StandardCharsets;
+import android.text.InputType;
+import android.view.inputmethod.EditorInfo;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.*;
@@ -25,11 +27,26 @@ public final class ProfileActivity extends Activity {
     private static final int INK = 0xff173b31, MUTED = 0xff53675e;
     private LinearLayout panel;
     private int generation;
+    private JSONObject account;
+
+    // Register a module only when its Android screen ships.
+    private interface HomeModule {
+        String id();
+        String title();
+        void open(ProfileActivity activity);
+    }
+    private static final HomeModule[] MODULES = {};
+
+    private enum Destination { HOME, SETTINGS, PROFILE }
+    private Destination destination = Destination.HOME;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         setContentView(R.layout.activity_profile);
         panel = findViewById(R.id.screen_content);
+        if (state != null && session != null) {
+            destination = Destination.valueOf(state.getString("destination", Destination.HOME.name()));
+        }
         login("");
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
     }
@@ -43,6 +60,20 @@ public final class ProfileActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         consumeCallback();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString("destination", destination.name());
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        if (account != null && destination != Destination.HOME) {
+            navigate(destination == Destination.PROFILE ? Destination.SETTINGS : Destination.HOME);
+        } else {
+            super.onBackPressed();
+        }
     }
 
     @Override public void onStop() { generation++; super.onStop(); }
@@ -80,11 +111,50 @@ public final class ProfileActivity extends Activity {
         return button;
     }
 
+    private String loginEmail = "";
+
+    private EditText loginField(String title, int variation, String autofillHint) {
+        TextView caption = label(title, 16);
+        EditText field = new EditText(this);
+        field.setId(View.generateViewId());
+        caption.setLabelFor(field.getId());
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | variation);
+        field.setAutofillHints(autofillHint);
+        field.setSaveEnabled(false);
+        panel.addView(field);
+        return field;
+    }
+
     private void login(String message) {
         screen("Sign in");
-        label("Continue with Google, GitHub, or your linked Oge password.", 17);
-        if (!message.isEmpty()) label(message, 15);
-        action("Continue to sign in", this::startLogin);
+        EditText email = loginField("Email address", InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, View.AUTOFILL_HINT_USERNAME);
+        email.setText(loginEmail);
+        EditText password = loginField("Oge password", InputType.TYPE_TEXT_VARIATION_PASSWORD, View.AUTOFILL_HINT_PASSWORD);
+        password.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        if (!message.isEmpty()) label(message, 15).setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        Button submit = action("Sign in with email", () -> {
+            String address = email.getText().toString().trim();
+            if (!android.util.Patterns.EMAIL_ADDRESS.matcher(address).matches()) {
+                email.setError("Enter your email address."); email.requestFocus(); return;
+            }
+            String secret = password.getText().toString();
+            if (secret.isEmpty()) { password.setError("Enter your Oge password."); password.requestFocus(); return; }
+            loginEmail = address;
+            password.setText("");
+            pending().edit().clear().apply();
+            destination = Destination.HOME;
+            OgeSession current = new OgeSession();
+            session = current;
+            load(current, () -> current.signIn(address, secret),
+                "Check your email and linked Oge password.");
+        });
+        password.setOnEditorActionListener((view, actionId, event) -> {
+            if (actionId != EditorInfo.IME_ACTION_DONE) return false;
+            submit.performClick();
+            return true;
+        });
+        action("Continue with Google or GitHub", this::startLogin);
     }
 
     private SharedPreferences pending() { return getSharedPreferences("pending_login", MODE_PRIVATE); }
@@ -134,47 +204,128 @@ public final class ProfileActivity extends Activity {
             return false;
         }
         pending().edit().clear().apply();
+        destination = Destination.HOME;
         OgeSession current = new OgeSession();
         session = current;
-        load(current, code, verifier);
+        load(current, () -> current.exchange(code, verifier), "Sign in again to open your workspace.");
         return true;
     }
 
+    private interface SignIn { boolean run() throws Exception; }
+
     private void refresh(OgeSession current) { load(current, null, null); }
 
-    private void load(OgeSession current, String code, String verifier) {
+    private void load(OgeSession current, SignIn authenticate, String rejected) {
+        account = null;
         int request = ++generation;
-        screen(code == null ? "Checking workspace…" : "Signing in…");
+        screen(authenticate == null ? "Checking workspace…" : "Signing in…");
         panel.addView(new ProgressBar(this));
         NETWORK.execute(() -> {
             try {
-                boolean authorized = code == null || current.exchange(code, verifier);
+                boolean authorized = authenticate == null || authenticate.run();
                 JSONObject user = authorized ? current.profile() : null;
                 runOnUiThread(() -> {
                     if (request != generation || session != current) return;
                     if (user == null) {
                         session = null;
-                        login("Sign in again to open your workspace.");
+                        destination = Destination.HOME;
+                        login(authorized ? "Sign in again to open your workspace." : rejected);
                     } else if (user.optBoolean("setupRequired")) {
+                        destination = Destination.HOME;
                         screen("Finish setup on your computer");
                         label(user.optString("email"), 17);
                         label("Open oge.noyau.in on your computer, sign in with this account, and finish workspace setup. Then come back here.", 16);
                         action("Check setup", () -> refresh(current));
                         action("Switch account", this::signOut);
                     } else {
-                        screen("Profile");
-                        label(user.optString("name"), 24);
-                        label(user.optString("email"), 17);
-                        action("Sign out", this::signOut);
+                        loginEmail = "";
+                        account = user;
+                        navigate(destination);
                     }
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> {
                     if (request != generation || session != current) return;
+                    if (authenticate != null) {
+                        session = null;
+                        NETWORK.execute(current::close);
+                        login(error instanceof OgeSession.RateLimited
+                            ? "Too many attempts. Try again later."
+                            : "Couldn’t complete sign-in. Check your connection and try again.");
+                        return;
+                    }
                     screen("Connection unavailable");
-                    if (code != null) action("Restart sign-in", this::signOut);
-                    else action("Try again", () -> refresh(current));
+                    action("Try again", () -> refresh(current));
                     action("Switch account", this::signOut);
+                });
+            }
+        });
+    }
+
+    private void navigate(Destination next) {
+        ++generation;
+        destination = next;
+        switch (next) {
+            case HOME:
+                screen("Home");
+                label("Your modules", 20);
+                boolean hasCards = false;
+                for (HomeModule module : MODULES) {
+                    if (enabled(module)) {
+                        action(module.title(), () -> module.open(this));
+                        hasCards = true;
+                    }
+                }
+                if (!hasCards) label(MODULES.length == 0 ? "No modules are available in this version yet."
+                    : "Choose the modules you want on Home.", 16);
+                action(hasCards ? "Settings" : "Choose modules", () -> navigate(Destination.SETTINGS));
+                break;
+            case SETTINGS:
+                screen("Settings");
+                label("Home modules", 20);
+                if (MODULES.length == 0) label("Module switches will appear here as each module becomes available on Android.", 16);
+                for (HomeModule module : MODULES) {
+                    Switch toggle = new Switch(this);
+                    toggle.setText(module.title());
+                    toggle.setMinHeight(dp(48));
+                    toggle.setChecked(enabled(module));
+                    toggle.setOnCheckedChangeListener((button, checked) -> saveChoice(module, checked));
+                    panel.addView(toggle);
+                }
+                action("Profile", () -> navigate(Destination.PROFILE));
+                action("Sign out", this::signOut);
+                break;
+            case PROFILE:
+                screen("Profile");
+                label(account.optString("name"), 24);
+                label(account.optString("email"), 17);
+                break;
+        }
+    }
+
+    private boolean enabled(HomeModule module) {
+        JSONObject choices = account.optJSONObject("moduleChoices");
+        return choices != null && choices.optBoolean(module.id());
+    }
+
+    private void saveChoice(HomeModule module, boolean enabled) {
+        OgeSession current = session;
+        int request = ++generation;
+        screen("Saving settings…");
+        NETWORK.execute(() -> {
+            try {
+                JSONObject updated = current.changeModule(module.id(), enabled);
+                runOnUiThread(() -> {
+                    if (request != generation || session != current) return;
+                    if (updated == null) { signOut(); return; }
+                    account = updated;
+                    navigate(destination);
+                });
+            } catch (Exception unavailable) {
+                runOnUiThread(() -> {
+                    if (request != generation || session != current) return;
+                    screen("Couldn’t confirm this change");
+                    action("Reload settings", () -> refresh(current));
                 });
             }
         });
@@ -182,10 +333,13 @@ public final class ProfileActivity extends Activity {
 
     private void signOut() {
         ++generation;
+        destination = Destination.HOME;
+        account = null;
         OgeSession previous = session;
         session = null;
         pending().edit().clear().apply();
         if (previous != null) NETWORK.execute(previous::close);
-        login("Choose a different account in the browser to switch accounts.");
+        loginEmail = "";
+        login("Signed out.");
     }
 }
