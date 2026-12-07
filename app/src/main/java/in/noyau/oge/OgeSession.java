@@ -56,6 +56,10 @@ final class OgeSession {
 
     JSONObject profile() throws Exception { return request("GET", "/api/android/session", null); }
 
+    JSONObject changeModule(String id, boolean enabled) throws Exception {
+        return request("PATCH", "/api/android/session", new JSONObject().put("id", id).put("enabled", enabled));
+    }
+
     void close() {
         try { if (token != null) request("DELETE", "/api/android/session", null); }
         catch (Exception offline) { /* Local sign-out still completes. The server grant expires. */ }
