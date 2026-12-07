@@ -11,6 +11,8 @@ import android.util.Base64;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.nio.charset.StandardCharsets;
+import android.text.InputType;
+import android.view.inputmethod.EditorInfo;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.*;
@@ -109,11 +111,50 @@ public final class ProfileActivity extends Activity {
         return button;
     }
 
+    private String loginEmail = "";
+
+    private EditText loginField(String title, int variation, String autofillHint) {
+        TextView caption = label(title, 16);
+        EditText field = new EditText(this);
+        field.setId(View.generateViewId());
+        caption.setLabelFor(field.getId());
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | variation);
+        field.setAutofillHints(autofillHint);
+        field.setSaveEnabled(false);
+        panel.addView(field);
+        return field;
+    }
+
     private void login(String message) {
         screen("Sign in");
-        label("Continue with Google, GitHub, or your linked Oge password.", 17);
-        if (!message.isEmpty()) label(message, 15);
-        action("Continue to sign in", this::startLogin);
+        EditText email = loginField("Email address", InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, View.AUTOFILL_HINT_USERNAME);
+        email.setText(loginEmail);
+        EditText password = loginField("Oge password", InputType.TYPE_TEXT_VARIATION_PASSWORD, View.AUTOFILL_HINT_PASSWORD);
+        password.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        if (!message.isEmpty()) label(message, 15).setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        Button submit = action("Sign in with email", () -> {
+            String address = email.getText().toString().trim();
+            if (!android.util.Patterns.EMAIL_ADDRESS.matcher(address).matches()) {
+                email.setError("Enter your email address."); email.requestFocus(); return;
+            }
+            String secret = password.getText().toString();
+            if (secret.isEmpty()) { password.setError("Enter your Oge password."); password.requestFocus(); return; }
+            loginEmail = address;
+            password.setText("");
+            pending().edit().clear().apply();
+            destination = Destination.HOME;
+            OgeSession current = new OgeSession();
+            session = current;
+            load(current, () -> current.signIn(address, secret),
+                "Check your email and linked Oge password.");
+        });
+        password.setOnEditorActionListener((view, actionId, event) -> {
+            if (actionId != EditorInfo.IME_ACTION_DONE) return false;
+            submit.performClick();
+            return true;
+        });
+        action("Continue with Google or GitHub", this::startLogin);
     }
 
     private SharedPreferences pending() { return getSharedPreferences("pending_login", MODE_PRIVATE); }
@@ -166,27 +207,29 @@ public final class ProfileActivity extends Activity {
         destination = Destination.HOME;
         OgeSession current = new OgeSession();
         session = current;
-        load(current, code, verifier);
+        load(current, () -> current.exchange(code, verifier), "Sign in again to open your workspace.");
         return true;
     }
 
+    private interface SignIn { boolean run() throws Exception; }
+
     private void refresh(OgeSession current) { load(current, null, null); }
 
-    private void load(OgeSession current, String code, String verifier) {
+    private void load(OgeSession current, SignIn authenticate, String rejected) {
         account = null;
         int request = ++generation;
-        screen(code == null ? "Checking workspace…" : "Signing in…");
+        screen(authenticate == null ? "Checking workspace…" : "Signing in…");
         panel.addView(new ProgressBar(this));
         NETWORK.execute(() -> {
             try {
-                boolean authorized = code == null || current.exchange(code, verifier);
+                boolean authorized = authenticate == null || authenticate.run();
                 JSONObject user = authorized ? current.profile() : null;
                 runOnUiThread(() -> {
                     if (request != generation || session != current) return;
                     if (user == null) {
                         session = null;
                         destination = Destination.HOME;
-                        login("Sign in again to open your workspace.");
+                        login(authorized ? "Sign in again to open your workspace." : rejected);
                     } else if (user.optBoolean("setupRequired")) {
                         destination = Destination.HOME;
                         screen("Finish setup on your computer");
@@ -195,6 +238,7 @@ public final class ProfileActivity extends Activity {
                         action("Check setup", () -> refresh(current));
                         action("Switch account", this::signOut);
                     } else {
+                        loginEmail = "";
                         account = user;
                         navigate(destination);
                     }
@@ -202,9 +246,16 @@ public final class ProfileActivity extends Activity {
             } catch (Exception error) {
                 runOnUiThread(() -> {
                     if (request != generation || session != current) return;
+                    if (authenticate != null) {
+                        session = null;
+                        NETWORK.execute(current::close);
+                        login(error instanceof OgeSession.RateLimited
+                            ? "Too many attempts. Try again later."
+                            : "Couldn’t complete sign-in. Check your connection and try again.");
+                        return;
+                    }
                     screen("Connection unavailable");
-                    if (code != null) action("Restart sign-in", this::signOut);
-                    else action("Try again", () -> refresh(current));
+                    action("Try again", () -> refresh(current));
                     action("Switch account", this::signOut);
                 });
             }
@@ -288,6 +339,7 @@ public final class ProfileActivity extends Activity {
         session = null;
         pending().edit().clear().apply();
         if (previous != null) NETWORK.execute(previous::close);
-        login("Choose a different account in the browser to switch accounts.");
+        loginEmail = "";
+        login("Signed out.");
     }
 }

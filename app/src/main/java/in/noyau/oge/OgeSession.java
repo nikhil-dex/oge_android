@@ -12,6 +12,7 @@ import org.json.JSONObject;
 final class OgeSession {
     static final String SITE = "https://oge.noyau.in";
     private String token;
+    static final class RateLimited extends IOException {}
 
     private JSONObject request(String method, String route, JSONObject data) throws Exception {
         HttpsURLConnection connection = (HttpsURLConnection) new URL(SITE + route).openConnection();
@@ -31,6 +32,7 @@ final class OgeSession {
                 }
             }
             int status = connection.getResponseCode();
+            if (status == 429) throw new RateLimited();
             if (status == 401) return null;
             if (status != 200) throw new IOException("HTTP " + status);
             try (InputStream stream = connection.getInputStream()) {
@@ -49,6 +51,15 @@ final class OgeSession {
     boolean exchange(String code, String verifier) throws Exception {
         JSONObject reply = request("POST", "/api/android/exchange",
             new JSONObject().put("code", code).put("verifier", verifier));
+        return acceptToken(reply);
+    }
+
+    boolean signIn(String email, String password) throws Exception {
+        return acceptToken(request("POST", "/api/android/password",
+            new JSONObject().put("email", email).put("password", password)));
+    }
+
+    private boolean acceptToken(JSONObject reply) throws Exception {
         if (reply == null) return false;
         token = reply.getString("token");
         return true;
