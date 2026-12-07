@@ -39,7 +39,7 @@ public final class ProfileActivity extends Activity {
         public String id() { return "notes"; }
         public String title() { return "Notes"; }
         public void open(ProfileActivity activity) {
-            activity.startActivity(new Intent(activity, NotesActivity.class));
+            activity.startActivityForResult(new Intent(activity, WebNotesActivity.class), 31);
         }
     } };
 
@@ -339,7 +339,17 @@ public final class ProfileActivity extends Activity {
         });
     }
 
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == 31 && result == RESULT_OK && data != null) {
+            String path = data.getStringExtra("path");
+            if ("/settings".equals(path)) destination = Destination.SETTINGS;
+            if ("/profile".equals(path)) destination = Destination.PROFILE;
+        }
+    }
+
     private void signOut() {
+        WebNotesActivity.clearCredential();
         ++generation;
         destination = Destination.HOME;
         account = null;
