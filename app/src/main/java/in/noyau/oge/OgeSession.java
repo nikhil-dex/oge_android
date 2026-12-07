@@ -14,13 +14,13 @@ final class OgeSession {
     private String token;
     static final class RateLimited extends IOException {}
 
-    private JSONObject request(String method, String route, JSONObject data) throws Exception {
+    JSONObject request(String method, String route, JSONObject data) throws Exception {
         HttpsURLConnection connection = (HttpsURLConnection) new URL(SITE + route).openConnection();
         try {
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);
             connection.setConnectTimeout(12000);
-            connection.setReadTimeout(15000);
+            connection.setReadTimeout(route.startsWith("/api/android/notes") ? 45000 : 15000);
             connection.setRequestMethod(method);
             connection.setRequestProperty("Accept", "application/json");
             if (token != null) connection.setRequestProperty("Authorization", "Bearer " + token);
@@ -34,18 +34,28 @@ final class OgeSession {
             int status = connection.getResponseCode();
             if (status == 429) throw new RateLimited();
             if (status == 401) return null;
-            if (status != 200) throw new IOException("HTTP " + status);
+            if (status != 200) {
+                String message = "Request failed (" + status + ").";
+                try (InputStream stream = connection.getErrorStream()) {
+                    if (stream != null) message = readJson(stream, 4096).optString("error", message);
+                } catch (Exception ignored) { /* Keep the HTTP status for non-JSON responses. */ }
+                throw new IOException(message);
+            }
             try (InputStream stream = connection.getInputStream()) {
-                ByteArrayOutputStream result = new ByteArrayOutputStream();
-                byte[] part = new byte[2048];
-                int count;
-                while ((count = stream.read(part)) != -1) {
-                    if (result.size() + count > 65536) throw new IOException("Response too large");
-                    result.write(part, 0, count);
-                }
-                return new JSONObject(result.toString("UTF-8"));
+                return readJson(stream, 512 * 1024);
             }
         } finally { connection.disconnect(); }
+    }
+
+    private JSONObject readJson(InputStream stream, int limit) throws Exception {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        byte[] part = new byte[2048];
+        int count;
+        while ((count = stream.read(part)) != -1) {
+            if (result.size() + count > limit) throw new IOException("Response too large");
+            result.write(part, 0, count);
+        }
+        return new JSONObject(result.toString("UTF-8"));
     }
 
     boolean exchange(String code, String verifier) throws Exception {

@@ -35,7 +35,15 @@ public final class ProfileActivity extends Activity {
         String title();
         void open(ProfileActivity activity);
     }
-    private static final HomeModule[] MODULES = {};
+    private static final HomeModule[] MODULES = { new HomeModule() {
+        public String id() { return "notes"; }
+        public String title() { return "Notes"; }
+        public void open(ProfileActivity activity) {
+            activity.startActivity(new Intent(activity, NotesActivity.class));
+        }
+    } };
+
+    static OgeSession activeSession() { return session; }
 
     private enum Destination { HOME, SETTINGS, PROFILE }
     private Destination destination = Destination.HOME;
