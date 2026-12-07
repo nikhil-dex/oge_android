@@ -2,6 +2,7 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <application android:enableOnBackInvokedCallback="false" android:label="Oge" android:icon="@drawable/oge" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".WebNotesActivity" android:exported="false" android:configChanges="keyboardHidden|orientation|screenSize|screenLayout" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".NotesActivity" android:exported="false"/>
         <activity android:name="in.noyau.oge.ProfileActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter>
